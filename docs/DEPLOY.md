@@ -36,6 +36,17 @@ curl -X PUT -H 'Content-Type: application/zip' --data-binary @site.zip "<zipUplo
 aws amplify start-deployment --app-id d3v9r26aqd0rrf --branch-name main --job-id <jobId>
 ```
 
+### Domain
+
+`reservexlabs.com` and `www` are connected through an Amplify domain association with an Amplify-managed certificate. DNS is in Route 53 (same AWS account); Amplify created the apex, `www` and certificate-validation records. Leave the MX and TXT records alone: they carry Google mail and site verification.
+
+Redirect rules, in order. `aws amplify update-app --custom-rules` replaces the whole list, so always pass both:
+
+| Source | Target | Status |
+|---|---|---|
+| `https://www.reservexlabs.com` | `https://reservexlabs.com` | `301` |
+| `/<*>` | `/404.html` | `404-200` (serves the page with a real 404; plain `404` redirects and returns 200) |
+
 ## Any other static host
 
 Upload the contents of `out/` to the web root. Two settings matter:
