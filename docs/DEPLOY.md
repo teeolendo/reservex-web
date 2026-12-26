@@ -1,94 +1,56 @@
-# Deploying ReserveX Web (AWS)
+# Deploying ReserveX Web
 
-Hosting target: **AWS**. Both sites are fully static exports served from S3 through CloudFront. The Trader waitlist is the only dynamic piece: a small Lambda behind the same CloudFront distribution.
+The site is one fully static Next.js export. There is no server code, API or database, so any static host works (S3 + CloudFront, Cloudflare Pages, Netlify, Vercel, GitHub Pages, nginx).
 
-```
-                    ┌──────────── CloudFront: [DOMAIN] ─────────────┐
-  browser ─────────▶│  default (*)   → S3 bucket  (apps/trader/out)  │
-                    │  /api/*        → Lambda function URL (waitlist)│
-                    └────────────────────────────────────────────────┘
-
-                    ┌──────── CloudFront: [LABS_SUBDOMAIN] ─────────┐
-  browser ─────────▶│  default (*)   → S3 bucket  (apps/labs/out)    │
-                    └────────────────────────────────────────────────┘
-```
-
-Nothing in the code is AWS-specific except `services/waitlist/src/lambda.ts`, a thin adapter over the transport-agnostic `handleWaitlist()`. Moving host means writing another adapter of about 20 lines.
-
-## 1. Build
+## Build
 
 ```sh
 pnpm install --frozen-lockfile
-NEXT_PUBLIC_TRADER_URL=https://[DOMAIN] \
-NEXT_PUBLIC_LABS_URL=https://[LABS_SUBDOMAIN] \
-NEXT_PUBLIC_CONTACT_EMAIL='[CONTACT EMAIL]' \
+NEXT_PUBLIC_SITE_URL=https://reservexlabs.com \
+NEXT_PUBLIC_CONTACT_EMAIL=info@reservexlabs.com \
 pnpm build
 ```
 
-Outputs:
+Output is `out/`:
 
 | Path | What |
 |---|---|
-| `apps/trader/out/` | Trader static site |
-| `apps/labs/out/` | Tokenisation static site |
-| `services/waitlist/dist/index.mjs` | Waitlist Lambda bundle (Node 20+, ESM, handler `index.handler`) |
+| `out/index.html` | ReserveX Trader (`/`) |
+| `out/labs/index.html` | ReserveX tokenisation (`/labs/`) |
+| `out/404.html` | Not-found page |
+| `out/_next/static/` | Hashed JS, CSS and fonts (cache forever) |
+| `out/icon.png`, `out/apple-icon.png`, `out/opengraph-image.png`, `out/twitter-image.png`, `out/labs/opengraph-image.png`, `out/labs/twitter-image.png` | Favicon and social cards (static files from `app/`) |
+| `out/robots.txt`, `out/sitemap.xml` | SEO |
 
 `NEXT_PUBLIC_*` values are inlined at build time, so build once per environment.
 
-## 2. Static sites (S3 + CloudFront)
+## AWS Amplify (current host)
 
-For each site:
+App `reservex-web` (`d3v9r26aqd0rrf`, us-east-2), branch `main`, manual (zip) deploys. The app already has the security headers, `/_next/static` caching and a 404 rule configured.
 
-1. Create a private S3 bucket (block all public access).
-2. Create a CloudFront distribution with the bucket as origin using **Origin Access Control**. Set the default root object to `index.html`.
-3. Custom error response: 404 → `/404.html`, status 404.
-4. Attach the ACM certificate (in `us-east-1`) for the domain, and point DNS at the distribution.
-5. Upload:
-   ```sh
-   aws s3 sync apps/trader/out s3://<trader-bucket> --delete \
-     --cache-control "public,max-age=300" --exclude "_next/static/*"
-   aws s3 sync apps/trader/out/_next/static s3://<trader-bucket>/_next/static \
-     --cache-control "public,max-age=31536000,immutable"
-   # Metadata images are exported without a file extension; set their type explicitly.
-   for f in opengraph-image twitter-image icon apple-icon; do
-     aws s3 cp apps/trader/out/$f s3://<trader-bucket>/$f \
-       --content-type image/png --cache-control "public,max-age=86400"
-   done
-   aws cloudfront create-invalidation --distribution-id <id> --paths "/*"
-   ```
-   (Same for `apps/labs/out`.)
+```sh
+pnpm build
+(cd out && zip -qr ../site.zip .)
+aws amplify create-deployment --app-id d3v9r26aqd0rrf --branch-name main   # note jobId and zipUploadUrl
+curl -X PUT -H 'Content-Type: application/zip' --data-binary @site.zip "<zipUploadUrl>"
+aws amplify start-deployment --app-id d3v9r26aqd0rrf --branch-name main --job-id <jobId>
+```
 
-Recommended response headers policy: HSTS, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`.
+## Any other static host
 
-## 3. Waitlist Lambda
+Upload the contents of `out/` to the web root. Two settings matter:
 
-1. Create a Lambda function: runtime Node.js 20.x or later, handler `index.handler`, 128 MB, timeout 5 s. Upload `services/waitlist/dist/index.mjs` (zip it as `index.mjs`).
-2. Enable a **function URL** (auth type `AWS_IAM`, invoked by CloudFront through OAC), or put it behind an API Gateway HTTP API. Both use payload format v2, which the handler expects.
-3. On the **Trader** distribution, add an origin for the function URL and a cache behaviour:
-   - Path pattern: `/api/*`
-   - Allowed methods: `GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE`
-   - Cache policy: `CachingDisabled`
-   - Origin request policy: `AllViewerExceptHostHeader`
+1. **Directory index:** serve `index.html` for `/` and `/labs/`. On CloudFront with an S3 origin, add a CloudFront Function that appends `index.html` to paths ending in `/`.
+2. **404:** serve `404.html` with status 404.
 
-   The form posts to `/api/waitlist` on the same origin, so no CORS is needed and `NEXT_PUBLIC_WAITLIST_ENDPOINT` can stay unset.
-4. If you serve the API from a different origin instead, set `NEXT_PUBLIC_WAITLIST_ENDPOINT` at build time to its full URL, and set `WAITLIST_ALLOWED_ORIGINS=https://[DOMAIN]` on the Lambda.
+Recommended response headers: HSTS, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Frame-Options: DENY`. Cache `/_next/static/*` for a year (`immutable`).
 
-### Rate limiting
+## Waitlist
 
-The Lambda applies a best-effort, in-memory limit of 5 requests per IP per minute. Counts are per warm instance, so **also add an AWS WAF rate-based rule** on the Trader distribution scoped to `/api/waitlist` (for example, 20 requests per 5 minutes per IP).
+There is no waitlist backend. "Join the waitlist" opens an email to `NEXT_PUBLIC_CONTACT_EMAIL` with the subject "ReserveX Trader waitlist".
 
-### Storage provider
+## Local preview of the production build
 
-**[TBD: waitlist provider]**. Sign-ups are currently only logged to CloudWatch (`{"event":"waitlist_signup",...}`) by `LogProvider`. To add real storage, implement `WaitlistProvider` in `services/waitlist/src/provider.ts` and swap it in `lambda.ts`.
-
-Note: CloudWatch logs will hold email addresses. Set a short log retention until the real provider is in place.
-
-## Local development
-
-`pnpm dev` starts:
-
-- Trader at http://localhost:3000
-- Tokenisation at http://localhost:3001
-- the waitlist dev server at http://127.0.0.1:3100 (Next's dev server proxies `/api/waitlist` to it)
-
-Cross-site links use `.env.development` in each app.
+```sh
+pnpm build && pnpm start   # serves out/ at http://localhost:3000
+```

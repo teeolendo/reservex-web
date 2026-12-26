@@ -1,23 +1,24 @@
 # reservex-web
 
-Marketing sites for ReserveX.
+Marketing site for ReserveX: one static Next.js app with two pages.
 
-| Site | App | Domain | Design |
+| Page | Route | Source | Design |
 |---|---|---|---|
-| ReserveX Trader: the front door to Kenya’s capital markets | `apps/trader` | `[DOMAIN]` | `design/trader-home.dc.html` |
-| ReserveX: tokenising African capital markets | `apps/labs` | `[LABS_SUBDOMAIN]` | `design/reservex-tokenisation.dc.html` |
+| ReserveX Trader: the front door to Kenya’s capital markets | `/` | `app/page.tsx` | `design/trader-home.dc.html` |
+| ReserveX: tokenising African capital markets | `/labs/` | `app/labs/page.tsx` | `design/reservex-tokenisation.dc.html` |
 
 - Spec: [`HANDOFF.md`](./HANDOFF.md)
 - Agent instructions: [`CLAUDE.md`](./CLAUDE.md)
-- Deployment (AWS S3 + CloudFront + Lambda): [`docs/DEPLOY.md`](./docs/DEPLOY.md)
+- Deployment (any static host): [`docs/DEPLOY.md`](./docs/DEPLOY.md)
 
 ## Layout
 
 ```
-apps/trader        Next.js 14 static site: ReserveX Trader (+ waitlist form)
-apps/labs          Next.js 14 static site: ReserveX tokenisation
-packages/ui        Shared Tailwind preset (design tokens), fonts, Nav, Footer, Button, Card, …
-services/waitlist  Waitlist API: provider interface + AWS Lambda handler + local dev server
+app/               Routes: / (Trader), /labs/ (tokenisation), metadata images, robots, sitemap
+components/ui      Shared primitives: Nav, Footer, Button, Card, Section, …
+components/trader  Trader page sections
+components/labs    Tokenisation page sections
+lib/               Fonts and site constants
 scripts/           CI content and copy checks
 design/            Approved design references (never imported or served)
 ```
@@ -28,25 +29,23 @@ Requires Node 20+ and pnpm 10.
 
 ```sh
 pnpm install
-pnpm dev          # trader :3000, labs :3001, waitlist API :3100 (proxied at /api/waitlist)
+pnpm dev          # http://localhost:3000 and http://localhost:3000/labs/
 ```
 
 ## Check and build
 
 ```sh
-pnpm typecheck && pnpm lint && pnpm test
-pnpm build        # static output in apps/*/out, Lambda bundle in services/waitlist/dist
+pnpm typecheck && pnpm lint
+pnpm build        # static output in out/
 pnpm check        # content rules (HANDOFF §6) + word-for-word copy check against design/
+pnpm start        # preview out/ at http://localhost:3000
 ```
 
 ## Environment
 
-| Variable | Used by | Purpose |
-|---|---|---|
-| `NEXT_PUBLIC_TRADER_URL` | both | Absolute Trader URL (cross-site links, metadata) |
-| `NEXT_PUBLIC_LABS_URL` | both | Absolute tokenisation URL |
-| `NEXT_PUBLIC_WAITLIST_ENDPOINT` | trader | Waitlist API URL. Defaults to same-origin `/api/waitlist` |
-| `NEXT_PUBLIC_CONTACT_EMAIL` | labs | “Book a conversation” mailto address |
-| `WAITLIST_ALLOWED_ORIGINS` | Lambda | CORS allow-list. Only needed if the API is on another origin |
+| Variable | Purpose |
+|---|---|
+| `NEXT_PUBLIC_SITE_URL` | Absolute site URL for metadata (canonical, OG, sitemap). Default `https://reservexlabs.com` |
+| `NEXT_PUBLIC_CONTACT_EMAIL` | Address for “Book a conversation” and “Join the waitlist”. Default `info@reservexlabs.com` |
 
-See `apps/*/.env.example`. Local values are in `apps/*/.env.development`.
+See `.env.example`.

@@ -7,9 +7,26 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const PAIRS = [
-  { design: 'design/trader-home.dc.html', built: 'apps/trader/out/index.html' },
-  { design: 'design/reservex-tokenisation.dc.html', built: 'apps/labs/out/index.html' },
+  { design: 'design/trader-home.dc.html', built: 'out/index.html' },
+  { design: 'design/reservex-tokenisation.dc.html', built: 'out/labs/index.html' },
 ];
+
+// Copy changes approved by the product owner (2026-11-24). Each maps the design's
+// text run to what ships instead, or to null if it was removed.
+const APPROVED_CHANGES = {
+  'design/trader-home.dc.html': {
+    // No CMA licence number to publish yet.
+    'ReserveX Labs Limited is licensed by the Capital Markets Authority of Kenya as an Intermediary Service Platform Provider (licence no. [LICENCE NO.]). ReserveX does not hold client funds and does not issue investment products; products are offered by their respective licensed managers and intermediaries. The value of investments can go down as well as up, and past performance is not a guide to future returns. © 2026 ReserveX Labs Limited.':
+      'ReserveX Labs Limited is licensed by the Capital Markets Authority of Kenya as an Intermediary Service Platform Provider. ReserveX does not hold client funds and does not issue investment products; products are offered by their respective licensed managers and intermediaries. The value of investments can go down as well as up, and past performance is not a guide to future returns. © 2026 ReserveX Labs Limited.',
+    // Waitlist form removed: "Join the waitlist" is now a mailto link, so no email field or success state.
+    'Email address': null,
+    'You’re on the list. We’ll be in touch before launch.': null,
+  },
+  'design/reservex-tokenisation.dc.html': {
+    // CFO bio omitted until one is supplied.
+    '[SHORT BIO]': null,
+  },
+};
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#x27': "'", '#39': "'" };
 const decode = (s) =>
@@ -69,7 +86,23 @@ for (const { design, built } of PAIRS) {
     process.exit(2);
   }
   const haystack = flatText(builtHtml);
-  const expected = runs(readFileSync(design, 'utf8'));
+  const changes = APPROVED_CHANGES[design] ?? {};
+  const designRuns = runs(readFileSync(design, 'utf8'));
+  for (const from of Object.keys(changes)) {
+    if (!designRuns.includes(from)) {
+      console.error(`✖ Approved change no longer matches ${design}: “${from.slice(0, 60)}…”`);
+      failed++;
+    }
+  }
+  const expected = designRuns
+    .map((t) => (t in changes ? changes[t] : t))
+    .filter((t) => t !== null);
+  const removed = Object.entries(changes).filter(([, to]) => to === null).map(([from]) => from);
+  const resurfaced = removed.filter((t) => flatText(builtHtml).includes(t));
+  if (resurfaced.length) {
+    failed += resurfaced.length;
+    console.error(`✖ ${built}: removed text is back: ${resurfaced.map((t) => `“${t}”`).join(', ')}`);
+  }
   let client;
   const missing = expected.filter((t) => {
     if (haystack.includes(t)) return false;
